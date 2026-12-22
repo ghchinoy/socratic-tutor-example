@@ -29,7 +29,10 @@ make run
 Or run with your own isolated data directory:
 
 ```bash
-TUTOR_DATA_DIR=~/.local/share/socratic-tutor ./start-tutor.sh
+# Launch with the approachable Cognitive Biases demo topic (default is ontologies):
+./start-tutor.sh -topic cognitive-biases
+# Or run with your own isolated data directory:
+TUTOR_DATA_DIR=~/.local/share/socratic-tutor ./start-tutor.sh -topic cognitive-biases
 ```
 
 ---
@@ -58,11 +61,15 @@ Once the starter is running, use **Antigravity** (`.agents/skills/live-tutor-boo
 │   ├── socratic-tutor/
 │   │   ├── SKILL.md               # Verbatim upstream Jane Street Socratic Tutor (MIT)
 │   │   └── LIVE_ADAPTER.md        # Voice pacing & local workspace tool rules
-│   └── live-tutor-bootstrap/
-│       └── SKILL.md               # Antigravity initiation & extension skill
+│   ├── live-tutor-bootstrap/
+│   │   └── SKILL.md               # Antigravity initiation & extension skill
+│   └── seed-starter-topic/
+│       └── SKILL.md               # Seed new starters/<slug>/concepts.md from Wikipedia/notes
 ├── starters/
+│   ├── cognitive-biases/
+│   │   └── concepts.md            # Accessible demo starter (survivorship, base rates, sunk cost)
 │   └── ontologies/
-│       └── concepts.md            # Read-only shipped starter topic (never mutated)
+│       └── concepts.md            # Technical starter (taxonomies, OWL vs. SHACL)
 ├── .tutor/                        # Git-ignored personal data dir (override: TUTOR_DATA_DIR)
 │   └── topics/<slug>/             #   Seeded notes, state.json, progress.md
 ├── tutor/                         # Single-binary Go server + //go:embed webdist/
