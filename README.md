@@ -15,6 +15,9 @@ Built around the **Three-Component System**:
 **Prerequisites:** Go 1.27+, Node 22+, and a [Google AI Studio `GEMINI_API_KEY`](https://aistudio.google.com/) (or Vertex AI ADC).
 
 ```bash
+git clone https://github.com/ghchinoy/socratic-tutor-example.git
+cd socratic-tutor-example
+
 cp .env.example .env
 # Add your GEMINI_API_KEY to .env
 
@@ -31,16 +34,19 @@ TUTOR_DATA_DIR=~/.local/share/socratic-tutor ./start-tutor.sh
 
 ---
 
-## Build Along with Antigravity (3 Prompts)
+## Where to Go Next? (Ranked Easiest → Hardest)
 
-Open this repository in **Antigravity** — it automatically discovers `.agents/skills/live-tutor-bootstrap/SKILL.md`, `.agents/skills/socratic-tutor/`, and the bundled `livebridge` skill inside `web/node_modules/@ghchinoy/livebridge/.agents/skills/livebridge/SKILL.md`.
+Once the starter is running, use **Antigravity** (`.agents/skills/live-tutor-bootstrap/SKILL.md` + the bundled `livebridge` skill) to level up across all three pillars — starting with features from the live demo and progressing into open-ended extensions:
 
-1. **Swap in your own subject:**
-   > *"Correct me if I'm wrong about [your topic]… then create a clean starter reference at `starters/<my-topic>/concepts.md` and run `./start-tutor.sh -topic <my-topic>`."*
-2. **Add Settings & 2,000+ Voice Discovery:**
-   > *"Following `live-tutor-bootstrap`, add a Lustrous Settings side panel with global voice/language/thinking defaults persisted to `<data-dir>/config.json`, plus a Voice Discovery modal backed by `client.Voices.List` (`type=prebuilt`) and a cached WAV preview endpoint."*
-3. **Add Multi-Topic Switching & >10m Rollover:**
-   > *"Add `GET/POST /api/topics` with topic cards, voice-first `?intake=1` calibration for blank topics, and seamless >10-minute `SessionResumption` + `GoAway` rollover in `<tutor-app>`."*
+| Tier | Effort | Pillar | Challenge | How to Build It |
+| --- | --- | --- | --- | --- |
+| **1** | ★☆☆☆ | **Didactic** | **Your Own Subject & Rubric Tuning** | Calibrate a new topic via *"Correct me if I'm wrong…"* into `starters/<my-topic>/concepts.md`, launch with `./start-tutor.sh -topic <my-topic>`, and tailor pacing or domain drills in `LIVE_ADAPTER.md` (keeping `SKILL.md` verbatim). |
+| **2** | ★★☆☆ | **Environment** | **Multi-Topic Switcher & In-UI Context Upload** | Add `GET/POST /api/topics` with topic cards, voice-first `?intake=1` calibration for blank topics, and a `+ Add Context` (`PUT /api/doc`) drawer so learners can paste/upload new notes mid-journey. |
+| **3** | ★★☆☆ | **Environment + Technical** | **Settings Panel + 2,000+ Voice Discovery & Previews** | Add `<lustrous-side-panel>` for global & per-topic voice/language/thinking overrides (`config.json` ← `state.json`), a Discover Voices `<lustrous-modal>` backed by `client.Voices.List` (`type=["prebuilt"]`), and cached one-shot WAV previews. |
+| **4** | ★★★☆ | **Didactic** | **Longitudinal Session History & Spaced Repetition** | Wire `livebridge v0.11.0`'s `SessionHooks.OnSessionEnd(SessionStats)` so abrupt exits (`Ctrl-C` / tab close) still log sessions; feed the last 3–5 summaries + mastery trajectory + per-subskill `lastReviewedAt` timestamps into `<prior_session_context>` for automated spaced review. |
+| **5** | ★★★☆ | **Environment** | **Visual Knowledge Tools (Graphviz Concept Carousel)** | Add a `render_concept_graph` Go tool using [`graphviz-style`](https://github.com/ghchinoy/graphviz-style) (`theme/lustrous.gvpr`, light & dark `.webp`) so concept diagrams generated during the dialogue stream into an interactive carousel/lightbox alongside their `.dot` source. |
+| **6** | ★★★☆ | **Technical** | **>10-Minute Rollover + Live Vision / Screen Share** | Handle `onGoAway` + `onSessionResumptionUpdate` on `LiveSessionController` to roll over past Gemini Live's 10-minute transport cap seamlessly, or wire `VisionCapture` so the tutor critiques diagrams or code on screen in real time. |
+| **7** | ★★★★ | **Technical** | **Deploy Multi-User to Cloud Run + Managed Database** | Swap local `.tutor/` JSON files for Firestore or Cloud SQL (and Cloud Storage for notes/diagrams), add `livebridge/auth` (`auth.ServerGuard`, IAP or `TicketStore`), enable Cloud Run session affinity, and store `GEMINI_API_KEY` in Secret Manager. |
 
 ---
 
