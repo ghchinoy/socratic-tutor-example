@@ -1,0 +1,28 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--lustrous-color-surface-dim);
+  color: var(--lustrous-color-on-surface);
+  font-family: var(--lustrous-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+tutor-app {
+  display: block;
+  flex: 1 1 auto;
+  min-height: 100vh;
+}

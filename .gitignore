@@ -1,0 +1,12 @@
+# Local secrets & personal tutor data directory
+.env
+.env.*
+!.env.example
+tutor/.env
+tutor/.env.*
+.tutor/
+*.local
+
+# Build & local caches
+bin/
+web/node_modules/
