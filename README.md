@@ -1,5 +1,7 @@
 # Socratic Live Tutor — Minimal Starter (`socratic-tutor-example`)
 
+[![Open in Antigravity](https://img.shields.io/badge/Open%20in-Antigravity-4f46e5?style=for-the-badge)](https://ghchinoy.github.io/open-in-antigravity/?heading=Launch+Socratic+Live+Tutor+Starter&label=Open+in+Antigravity&context=https%3A%2F%2Fgithub.com%2Fghchinoy%2Fsocratic-tutor-example&prompt=Clone+this+repository%2C+read+.agents%2Fskills%2Flive-tutor-bootstrap%2FSKILL.md%2C+help+me+set+up+.env+with+my+GEMINI_API_KEY%2C+verify+make+build-fe+lint+test%2C+and+launch+.%2Fstart-tutor.sh+-topic+cognitive-biases)
+
 A clean, single-binary **Gemini Live (`gemini-live-1`)** starter repository designed for building your own personal voice tutor step-by-step with **Google Antigravity** and reusable Agent Skills.
 
 Built around the **Three-Component System**:
@@ -34,6 +36,19 @@ Or run with your own isolated data directory:
 # Or run with your own isolated data directory:
 TUTOR_DATA_DIR=~/.local/share/socratic-tutor ./start-tutor.sh -topic cognitive-biases
 ```
+
+---
+
+## Launch Skills Directly in Antigravity
+
+Click any badge below (powered by [`@ghchinoy/open-in-antigravity`](https://github.com/ghchinoy/open-in-antigravity)) to open a pre-filled prompt in **Google Antigravity** desktop or web — with an inline confirmation step and copyable `agy` CLI fallback:
+
+| Workflow | Skill Used | One-Click Launch |
+| --- | --- | --- |
+| **Clone, Verify & Launch Demo** | `live-tutor-bootstrap` | [![Open in Antigravity](https://img.shields.io/badge/Open%20in-Antigravity-4f46e5)](https://ghchinoy.github.io/open-in-antigravity/?heading=Setup+%26+Launch+Starter&context=https%3A%2F%2Fgithub.com%2Fghchinoy%2Fsocratic-tutor-example&prompt=Clone+this+repository%2C+read+.agents%2Fskills%2Flive-tutor-bootstrap%2FSKILL.md%2C+check+prerequisites+%28Go+1.27%2B%2C+Node+22%2B%29%2C+run+make+build-fe+lint+test%2C+and+guide+me+to+launch+.%2Fstart-tutor.sh+-topic+cognitive-biases) |
+| **Seed Your Own Starter Topic** | `seed-starter-topic` | [![Open in Antigravity](https://img.shields.io/badge/Seed%20Topic-in%20Antigravity-1d4ed8)](https://ghchinoy.github.io/open-in-antigravity/?heading=Seed+a+New+Socratic+Topic&context=https%3A%2F%2Fgithub.com%2Fghchinoy%2Fsocratic-tutor-example&prompt=Use+.agents%2Fskills%2Fseed-starter-topic%2FSKILL.md+to+help+me+create+a+new+Socratic-ready+starter+topic+under+starters%2F%3Cslug%3E%2Fconcepts.md.+Ask+me+what+subject+or+Wikipedia+URL+I+want+to+master+first.) |
+| **Add Settings & 2,000+ Voice Discovery** | `live-tutor-bootstrap` + `livebridge` | [![Open in Antigravity](https://img.shields.io/badge/Add%20Voices-in%20Antigravity-137333)](https://ghchinoy.github.io/open-in-antigravity/?heading=Add+Settings+%26+Voice+Discovery&context=https%3A%2F%2Fgithub.com%2Fghchinoy%2Fsocratic-tutor-example&prompt=Read+.agents%2Fskills%2Flive-tutor-bootstrap%2FSKILL.md+and+web%2Fnode_modules%2F%40ghchinoy%2Flivebridge%2F.agents%2Fskills%2Flivebridge%2FSKILL.md%2C+then+add+a+Lustrous+Settings+side+panel+%28%3Cdata-dir%3E%2Fconfig.json%29+and+a+Discover+Voices+modal+backed+by+client.Voices.List+%28type%3Dprebuilt%29+with+cached+WAV+previews.) |
+| **Add Graphviz Concept Carousel** | `live-tutor-bootstrap` | [![Open in Antigravity](https://img.shields.io/badge/Add%20Graphviz-in%20Antigravity-4f46e5)](https://ghchinoy.github.io/open-in-antigravity/?heading=Add+Visual+Graphviz+Concept+Carousel&context=https%3A%2F%2Fgithub.com%2Fghchinoy%2Fsocratic-tutor-example&prompt=Following+.agents%2Fskills%2Flive-tutor-bootstrap%2FSKILL.md%2C+add+an+os.OpenRoot-confined+render_concept_graph+Go+tool+using+graphviz-style+%28light+%26+dark+webp%29+and+display+generated+concept+diagrams+in+an+interactive+Lustrous+carousel+in+the+sidebar.) |
 
 ---
 
