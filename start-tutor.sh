@@ -4,4 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR/tutor"
 
-exec go run . -workspace "$ROOT_DIR" "$@"
+ARGS=(-workspace "$ROOT_DIR")
+if [[ -n "${PORT:-}" ]]; then
+  ARGS+=(-port "$PORT")
+fi
+
+exec go run . "${ARGS[@]}" "$@"
