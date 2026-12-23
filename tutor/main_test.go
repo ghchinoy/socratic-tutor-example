@@ -122,12 +122,15 @@ func TestBootstrapAndToolConfinement(t *testing.T) {
 	}
 
 	// Verify HTTP /api/doc rejects disallowed paths with HTTP 400 and allows valid study docs with HTTP 200.
-	mux := newTutorMux(&mockConnector{}, dataDir, store, "# Socratic Tutor", defaultTutorModel, defaultTutorVoice, "ontologies", "gemini-api-key")
-	srv := httptest.NewServer(mux)
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{})
+	handler := newTutorMux(&mockConnector{}, dataDir, store, "# Socratic Tutor", defaultTutorModel, defaultTutorVoice, "ontologies", "gemini-api-key", guard)
+	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
+	client, _ := redeemTestBootstrap(t, srv.URL, guard.BootstrapURL(srv.URL))
+
 	for _, bad := range []string{".hidden/canary.txt", "state.json.tmp", ".env.local", ".GIT/config", ".canary.txt", "TUTOR/secret.md", "state.json"} {
-		resp, err := http.Get(srv.URL + "/api/doc?path=" + bad)
+		resp, err := client.Get(srv.URL + "/api/doc?path=" + bad)
 		if err != nil {
 			t.Fatalf("GET /api/doc?path=%s: %v", bad, err)
 		}
@@ -136,7 +139,7 @@ func TestBootstrapAndToolConfinement(t *testing.T) {
 			t.Fatalf("GET /api/doc?path=%s status = %d, want %d", bad, resp.StatusCode, http.StatusBadRequest)
 		}
 	}
-	okResp, err := http.Get(srv.URL + "/api/doc?path=concepts.md")
+	okResp, err := client.Get(srv.URL + "/api/doc?path=concepts.md")
 	if err != nil {
 		t.Fatalf("GET /api/doc?path=concepts.md: %v", err)
 	}
