@@ -42,17 +42,104 @@ func TestBootstrapAndToolConfinement(t *testing.T) {
 		t.Fatalf("buildTutorRegistry: %v", err)
 	}
 
+	// Seed hidden, blocked, and non-document files inside topicDir to verify confinement.
+	for rel, content := range map[string]string{
+		".hidden/canary.txt": "hidden-canary",
+		"state.json.tmp":     "tmp-state",
+		".env.local":         "SECRET=1",
+		".GIT/config":        "[core]",
+		".canary.txt":        "dot-canary",
+		"TUTOR/secret.md":    "# Blocked Dir",
+	} {
+		full := filepath.Join(topicDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// Confined read succeeds.
 	res := reg.Execute(context.Background(), "read_document", map[string]any{"path": "concepts.md"})
 	if res["error"] != nil || !strings.Contains(asString(res["content"]), "# Ontologies") {
 		t.Fatalf("read_document failed: res=%v", res)
 	}
 
-	// Path traversal and state.json reads are blocked.
-	for _, bad := range []string{"../secrets.txt", "state.json", "/etc/passwd"} {
+	// Path traversal, state files, dotfiles, dot-prefixed dirs, and blocked dirs are rejected on reads.
+	for _, bad := range []string{
+		"../secrets.txt",
+		"state.json",
+		"/etc/passwd",
+		".hidden/canary.txt",
+		"state.json.tmp",
+		".env.local",
+		".GIT/config",
+		".canary.txt",
+		"TUTOR/secret.md",
+	} {
 		if r := reg.Execute(context.Background(), "read_document", map[string]any{"path": bad}); r["error"] == nil {
 			t.Fatalf("expected read_document(%q) to fail, got %v", bad, r)
 		}
+	}
+
+	// Nested hidden directories, blocked directories (any depth/case), and disallowed extensions are rejected on writes.
+	for _, bad := range []string{
+		"notes/.hidden/note.md",
+		"notes/tutor/note.md",
+		"notes/TUTOR/note.md",
+		".canary.md",
+		"notes/data.json",
+	} {
+		if r := reg.Execute(context.Background(), "create_document", map[string]any{"path": bad, "content": "nope"}); r["error"] == nil {
+			t.Fatalf("expected create_document(%q) to fail, got %v", bad, r)
+		}
+		if r := reg.Execute(context.Background(), "edit_document", map[string]any{"path": bad, "mode": "overwrite", "content": "nope"}); r["error"] == nil {
+			t.Fatalf("expected edit_document(%q) to fail, got %v", bad, r)
+		}
+	}
+
+	// Valid nested study documents can be created, read, and listed, while hidden/blocked files are excluded.
+	if r := reg.Execute(context.Background(), "create_document", map[string]any{"path": "notes/study.md", "content": "# Study\n"}); r["error"] != nil {
+		t.Fatalf("create_document(notes/study.md) failed: %v", r)
+	}
+	if r := reg.Execute(context.Background(), "read_document", map[string]any{"path": "notes/study.md"}); r["error"] != nil || !strings.Contains(asString(r["content"]), "# Study") {
+		t.Fatalf("read_document(notes/study.md) failed: %v", r)
+	}
+	docs, err := listWorkspaceDocs(topicDir)
+	if err != nil {
+		t.Fatalf("listWorkspaceDocs: %v", err)
+	}
+	gotPaths := make([]string, 0, len(docs))
+	for _, d := range docs {
+		gotPaths = append(gotPaths, d.Path)
+	}
+	if strings.Join(gotPaths, ",") != "concepts.md,notes/study.md" {
+		t.Fatalf("listWorkspaceDocs paths = %v, want [concepts.md notes/study.md]", gotPaths)
+	}
+
+	// Verify HTTP /api/doc rejects disallowed paths with HTTP 400 and allows valid study docs with HTTP 200.
+	mux := newTutorMux(&mockConnector{}, dataDir, store, "# Socratic Tutor", defaultTutorModel, defaultTutorVoice, "ontologies", "gemini-api-key")
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	for _, bad := range []string{".hidden/canary.txt", "state.json.tmp", ".env.local", ".GIT/config", ".canary.txt", "TUTOR/secret.md", "state.json"} {
+		resp, err := http.Get(srv.URL + "/api/doc?path=" + bad)
+		if err != nil {
+			t.Fatalf("GET /api/doc?path=%s: %v", bad, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("GET /api/doc?path=%s status = %d, want %d", bad, resp.StatusCode, http.StatusBadRequest)
+		}
+	}
+	okResp, err := http.Get(srv.URL + "/api/doc?path=concepts.md")
+	if err != nil {
+		t.Fatalf("GET /api/doc?path=concepts.md: %v", err)
+	}
+	_ = okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/doc?path=concepts.md status = %d, want %d", okResp.StatusCode, http.StatusOK)
 	}
 
 	// Skill map update persists to state.json and renders progress.md without mutating starters/.
