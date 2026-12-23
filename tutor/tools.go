@@ -87,8 +87,10 @@ type docEntry struct {
 
 // stateStore persists per-topic learning state atomically to
 // <dataDir>/topics/<slug>/state.json.
+// Lock ordering: always acquire writeMu before cacheMu to avoid deadlocks.
 type stateStore struct {
-	mu      sync.RWMutex
+	cacheMu sync.RWMutex
+	writeMu sync.Mutex
 	dataDir string
 	cache   map[string]topicState
 }
@@ -104,37 +106,52 @@ func (s *stateStore) statePath(slug string) string {
 	return filepath.Join(s.dataDir, topicsDirName, slug, stateFileName)
 }
 
-func (s *stateStore) load(slug string) topicState {
-	s.mu.RLock()
-	if st, ok := s.cache[slug]; ok {
-		s.mu.RUnlock()
-		return cloneTopicState(st)
-	}
-	s.mu.RUnlock()
-
+func (s *stateStore) readFromDisk(slug string) topicState {
 	st := topicState{TopicSlug: slug}
 	if data, err := os.ReadFile(s.statePath(slug)); err == nil {
 		_ = json.Unmarshal(data, &st)
 		st.TopicSlug = slug
 	}
+	return st
+}
 
-	s.mu.Lock()
+func (s *stateStore) load(slug string) topicState {
+	s.cacheMu.RLock()
+	if st, ok := s.cache[slug]; ok {
+		s.cacheMu.RUnlock()
+		return cloneTopicState(st)
+	}
+	s.cacheMu.RUnlock()
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	s.cacheMu.RLock()
+	if st, ok := s.cache[slug]; ok {
+		s.cacheMu.RUnlock()
+		return cloneTopicState(st)
+	}
+	s.cacheMu.RUnlock()
+
+	st := s.readFromDisk(slug)
+
+	s.cacheMu.Lock()
 	s.cache[slug] = cloneTopicState(st)
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	return st
 }
 
 func (s *stateStore) update(slug string, fn func(*topicState) error) (topicState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
+	s.cacheMu.RLock()
 	st, ok := s.cache[slug]
-	if !ok {
-		st = topicState{TopicSlug: slug}
-		if data, err := os.ReadFile(s.statePath(slug)); err == nil {
-			_ = json.Unmarshal(data, &st)
-			st.TopicSlug = slug
-		}
+	s.cacheMu.RUnlock()
+	if ok {
+		st = cloneTopicState(st)
+	} else {
+		st = s.readFromDisk(slug)
 	}
 
 	if err := fn(&st); err != nil {
@@ -150,18 +167,42 @@ func (s *stateStore) update(slug string, fn func(*topicState) error) (topicState
 	if err != nil {
 		return topicState{}, err
 	}
-	target := s.statePath(slug)
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+	data = append(data, '\n')
+
+	tmpFile, err := os.CreateTemp(topicDir, stateFileName+".tmp-*")
+	if err != nil {
 		return topicState{}, err
 	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return topicState{}, err
+	}
+	if err := tmpFile.Chmod(0o644); err != nil {
+		_ = tmpFile.Close()
+		return topicState{}, err
+	}
+	if err := tmpFile.Close(); err != nil {
 		return topicState{}, err
 	}
 
+	target := s.statePath(slug)
+	if err := os.Rename(tmpPath, target); err != nil {
+		return topicState{}, err
+	}
+	cleanupTmp = false
+
+	s.cacheMu.Lock()
 	s.cache[slug] = cloneTopicState(st)
-	return cloneTopicState(st), nil
+	s.cacheMu.Unlock()
+	return st, nil
 }
 
 func cloneTopicState(st topicState) topicState {

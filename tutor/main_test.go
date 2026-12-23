@@ -206,3 +206,340 @@ func TestEndSessionGoodbyeCheckpoint(t *testing.T) {
 		t.Fatalf("persisted sessions = %+v", st.Sessions)
 	}
 }
+
+func TestStateStoreLoadUnblockedDuringUpdate(t *testing.T) {
+	store := newStateStore(t.TempDir())
+	const slug = "ontologies"
+
+	if _, err := store.update(slug, func(st *topicState) error {
+		st.SkillMap = skillMapState{
+			Topic:   "Ontologies",
+			Overall: 40,
+			Subskills: []subskill{
+				{Name: "RDF", Level: 2},
+			},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed update: %v", err)
+	}
+
+	inUpdate := make(chan struct{})
+	releaseUpdate := make(chan struct{})
+	updateDone := make(chan error, 1)
+
+	go func() {
+		_, err := store.update(slug, func(st *topicState) error {
+			// Mutate slices in place while update is in flight; readers must not observe this.
+			st.SkillMap.Overall = 95
+			st.SkillMap.Subskills[0].Level = 5
+			close(inUpdate)
+			<-releaseUpdate
+			return nil
+		})
+		updateDone <- err
+	}()
+
+	<-inUpdate
+
+	loadDone := make(chan topicState, 1)
+	go func() {
+		loadDone <- store.load(slug)
+	}()
+
+	select {
+	case st := <-loadDone:
+		if st.SkillMap.Overall != 40 || len(st.SkillMap.Subskills) != 1 || st.SkillMap.Subskills[0].Level != 2 {
+			t.Fatalf("cached load observed partial mutation: %+v", st.SkillMap)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseUpdate)
+		t.Fatal("cached load() blocked while update() was in progress")
+	}
+
+	close(releaseUpdate)
+	if err := <-updateDone; err != nil {
+		t.Fatalf("update failed: %v", err)
+	}
+	if st := store.load(slug); st.SkillMap.Overall != 95 || st.SkillMap.Subskills[0].Level != 5 {
+		t.Fatalf("post-update load = %+v, want overall=95 level=5", st.SkillMap)
+	}
+}
+
+func TestStateStoreConcurrentLoadAndUpdate(t *testing.T) {
+	dataDir := t.TempDir()
+	store := newStateStore(dataDir)
+	const slug = "ontologies"
+
+	if _, err := store.update(slug, func(st *topicState) error {
+		st.SkillMap = skillMapState{
+			Topic:     "Ontologies",
+			Subskills: []subskill{{Name: "OWL", Level: 1}},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed update: %v", err)
+	}
+
+	const writers = 4
+	const updatesPerWriter = 15
+	const readers = 8
+
+	var writeWG sync.WaitGroup
+	var readWG sync.WaitGroup
+	stopReaders := make(chan struct{})
+
+	for r := 0; r < readers; r++ {
+		readWG.Add(1)
+		go func() {
+			defer readWG.Done()
+			for {
+				select {
+				case <-stopReaders:
+					return
+				default:
+				}
+				st := store.load(slug)
+				if st.TopicSlug != slug {
+					t.Errorf("unexpected TopicSlug %q", st.TopicSlug)
+					return
+				}
+				// Mutate returned copy to verify callers cannot alias cache internals.
+				if len(st.SkillMap.Subskills) > 0 {
+					st.SkillMap.Subskills[0].Name = "mutated-by-reader"
+				}
+			}
+		}()
+	}
+
+	for w := 0; w < writers; w++ {
+		writeWG.Add(1)
+		go func() {
+			defer writeWG.Done()
+			for i := 0; i < updatesPerWriter; i++ {
+				if _, err := store.update(slug, func(st *topicState) error {
+					st.SkillMap.Overall++
+					st.Misconceptions = append(st.Misconceptions, "m")
+					return nil
+				}); err != nil {
+					t.Errorf("update failed: %v", err)
+					return
+				}
+			}
+		}()
+	}
+
+	writeWG.Wait()
+	close(stopReaders)
+	readWG.Wait()
+
+	wantUpdates := writers * updatesPerWriter
+	got := store.load(slug)
+	if got.SkillMap.Overall != wantUpdates {
+		t.Fatalf("final overall = %d, want %d", got.SkillMap.Overall, wantUpdates)
+	}
+	if len(got.Misconceptions) != wantUpdates {
+		t.Fatalf("final misconceptions len = %d, want %d", len(got.Misconceptions), wantUpdates)
+	}
+	if got.SkillMap.Subskills[0].Name != "OWL" {
+		t.Fatalf("subskill name corrupted by reader: %q", got.SkillMap.Subskills[0].Name)
+	}
+
+	// Reload from a fresh store to verify disk matches cache.
+	fresh := newStateStore(dataDir).load(slug)
+	if fresh.SkillMap.Overall != wantUpdates || len(fresh.Misconceptions) != wantUpdates {
+		t.Fatalf("disk state mismatch: got overall=%d misconceptions=%d, want %d", fresh.SkillMap.Overall, len(fresh.Misconceptions), wantUpdates)
+	}
+}
+
+func TestStateStoreColdCacheRace(t *testing.T) {
+	const slug = "ontologies"
+
+	for iter := 0; iter < 20; iter++ {
+		dataDir := t.TempDir()
+		seed := newStateStore(dataDir)
+		if _, err := seed.update(slug, func(st *topicState) error {
+			st.SkillMap = skillMapState{Topic: "Ontologies", Overall: 10}
+			return nil
+		}); err != nil {
+			t.Fatalf("seed update: %v", err)
+		}
+
+		// Fresh store with cold cache.
+		store := newStateStore(dataDir)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+
+		for r := 0; r < 8; r++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				st := store.load(slug)
+				if st.SkillMap.Overall != 10 && st.SkillMap.Overall != 20 {
+					t.Errorf("unexpected overall %d", st.SkillMap.Overall)
+				}
+			}()
+		}
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := store.update(slug, func(st *topicState) error {
+				st.SkillMap.Overall = 20
+				return nil
+			}); err != nil {
+				t.Errorf("update failed: %v", err)
+			}
+		}()
+
+		close(start)
+		wg.Wait()
+
+		// A stale cold disk read must never overwrite the newer state written by update().
+		if got := store.load(slug); got.SkillMap.Overall != 20 {
+			t.Fatalf("iter %d: cached overall = %d, want 20 (stale cold read overwrote update)", iter, got.SkillMap.Overall)
+		}
+	}
+}
+
+func TestStateStoreUpdateRollback(t *testing.T) {
+	dataDir := t.TempDir()
+	store := newStateStore(dataDir)
+	const slug = "ontologies"
+
+	if _, err := store.update(slug, func(st *topicState) error {
+		st.SkillMap = skillMapState{
+			Topic:   "Ontologies",
+			Overall: 50,
+			Subskills: []subskill{
+				{Name: "SHACL", Level: 3},
+			},
+		}
+		st.Misconceptions = []string{"initial"}
+		st.Sessions = []sessionRecord{{Summary: "s1", OverallAfter: 50}}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed update: %v", err)
+	}
+
+	// Verify file permissions are 0o644.
+	info, err := os.Stat(store.statePath(slug))
+	if err != nil {
+		t.Fatalf("stat state.json: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o644 {
+		t.Fatalf("state.json perm = %o, want 644", perm)
+	}
+
+	// 1. Callback returns an error after mutating slices in place: cache and disk must remain unchanged.
+	sentinel := errors.New("boom")
+	if _, err := store.update(slug, func(st *topicState) error {
+		st.SkillMap.Overall = 99
+		st.SkillMap.Subskills[0].Level = 5
+		st.Misconceptions[0] = "corrupted"
+		st.Sessions[0].Summary = "corrupted"
+		return sentinel
+	}); !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel error, got %v", err)
+	}
+	got := store.load(slug)
+	if got.SkillMap.Overall != 50 || got.SkillMap.Subskills[0].Level != 3 || got.Misconceptions[0] != "initial" || got.Sessions[0].Summary != "s1" {
+		t.Fatalf("cache mutated after failed callback: %+v", got)
+	}
+
+	// 2. Disk rename failure: replace state.json with a non-empty directory so os.Rename fails.
+	statePath := store.statePath(slug)
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove state.json: %v", err)
+	}
+	if err := os.Mkdir(statePath, 0o755); err != nil {
+		t.Fatalf("mkdir at state.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(statePath, "blocker"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+
+	if _, err := store.update(slug, func(st *topicState) error {
+		st.SkillMap.Overall = 88
+		return nil
+	}); err == nil {
+		t.Fatal("expected update to fail when state.json is a non-empty directory")
+	}
+
+	// Cache must still hold the previous committed state.
+	if got := store.load(slug); got.SkillMap.Overall != 50 {
+		t.Fatalf("cache updated despite failed rename: overall=%d, want 50", got.SkillMap.Overall)
+	}
+
+	// No temporary files should be left behind in the topic directory.
+	topicDir := filepath.Join(dataDir, topicsDirName, slug)
+	entries, err := os.ReadDir(topicDir)
+	if err != nil {
+		t.Fatalf("readdir topicDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), stateFileName+".tmp") {
+			t.Fatalf("leaked temp file: %s", e.Name())
+		}
+	}
+}
+
+func BenchmarkStateStoreConcurrentLoadDuringUpdate(b *testing.B) {
+	store := newStateStore(b.TempDir())
+	const slug = "ontologies"
+
+	if _, err := store.update(slug, func(st *topicState) error {
+		st.SkillMap = skillMapState{
+			Topic:   "Ontologies",
+			Overall: 60,
+			Subskills: []subskill{
+				{Name: "OWL vs SHACL", Level: 3, Focus: true},
+			},
+		}
+		return nil
+	}); err != nil {
+		b.Fatalf("seed update: %v", err)
+	}
+	// Warm the cache.
+	_ = store.load(slug)
+
+	stop := make(chan struct{})
+	started := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		first := true
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, err := store.update(slug, func(st *topicState) error {
+				st.SkillMap.Overall = i % 101
+				return nil
+			})
+			if err != nil {
+				return
+			}
+			if first {
+				first = false
+				close(started)
+			}
+		}
+	}()
+
+	<-started
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			_ = store.load(slug)
+		}
+	})
+	b.StopTimer()
+	close(stop)
+	wg.Wait()
+}
