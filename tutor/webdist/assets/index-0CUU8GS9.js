@@ -2374,6 +2374,7 @@ ${M(`mobile-variant`,Object.fromEntries(Object.keys(or).map(e=>[e,ui(e)])))}
 
             ${e?g`
                   <lustrous-elicitation
+                    variant="multiple"
                     heading="Quick Socratic commands"
                     .items=${m1}
                     @lustrous-select=${this.handleQuickCommand}
