@@ -371,12 +371,12 @@ func listWorkspaceDocs(absRoot string) ([]docEntry, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if p != absRoot && (strings.HasPrefix(d.Name(), ".") || blockedWriteDirs[d.Name()]) {
+			if p != absRoot && (strings.HasPrefix(d.Name(), ".") || blockedWriteDirs[strings.ToLower(d.Name())]) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !allowedDocExts[strings.ToLower(filepath.Ext(d.Name()))] {
+		if strings.HasPrefix(d.Name(), ".") || !allowedDocExts[strings.ToLower(filepath.Ext(d.Name()))] {
 			return nil
 		}
 		rel, err := filepath.Rel(absRoot, p)
@@ -643,16 +643,16 @@ func cleanWorkspaceRelPath(requested string, forWrite bool) (string, error) {
 	if strings.EqualFold(cleanSlash, stateFileName) {
 		return "", fmt.Errorf("accessing %q is not permitted", cleanSlash)
 	}
-	top := strings.Split(cleanSlash, "/")[0]
-	if forWrite {
-		if blockedWriteDirs[top] || strings.HasPrefix(top, ".") {
-			return "", fmt.Errorf("writing to %q is not permitted", cleanSlash)
+	for _, seg := range strings.Split(cleanSlash, "/") {
+		if strings.HasPrefix(seg, ".") || blockedWriteDirs[strings.ToLower(seg)] {
+			if forWrite {
+				return "", fmt.Errorf("writing to %q is not permitted", cleanSlash)
+			}
+			return "", fmt.Errorf("reading %q is not permitted", cleanSlash)
 		}
-		if !allowedDocExts[strings.ToLower(filepath.Ext(cleanSlash))] {
-			return "", fmt.Errorf("unsupported document extension in %q", cleanSlash)
-		}
-	} else if top == ".git" {
-		return "", fmt.Errorf("reading %q is not permitted", cleanSlash)
+	}
+	if !allowedDocExts[strings.ToLower(filepath.Ext(cleanSlash))] {
+		return "", fmt.Errorf("unsupported document extension in %q", cleanSlash)
 	}
 	return clean, nil
 }
