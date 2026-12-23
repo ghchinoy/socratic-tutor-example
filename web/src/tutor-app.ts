@@ -30,6 +30,14 @@ import {
   setLustrousTheme,
   type LustrousThemePreference,
 } from '@ghchinoy/lustrous-lit/theme';
+import {
+  LatestRequestGuard,
+  SidebarRefreshCoalescer,
+  hasSidebarRefreshWork,
+  isAbortError,
+  planToolSidebarRefresh,
+  type SidebarRefreshPlan,
+} from './sidebar-refresh';
 
 interface TutorInfo {
   model: string;
@@ -247,6 +255,12 @@ export class TutorApp extends LustrousElement {
   @state() private theme: LustrousThemePreference = 'system';
 
   private lastTranscriptKey = '';
+  private readonly stateGuard = new LatestRequestGuard();
+  private readonly docsGuard = new LatestRequestGuard();
+  private readonly docGuard = new LatestRequestGuard();
+  private readonly toolRefreshCoalescer = new SidebarRefreshCoalescer((plan) => {
+    void this.executeRefreshPlan(plan);
+  });
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -257,6 +271,10 @@ export class TutorApp extends LustrousElement {
   }
 
   override disconnectedCallback(): void {
+    this.toolRefreshCoalescer.cancel();
+    this.stateGuard.abort();
+    this.docsGuard.abort();
+    this.docGuard.abort();
     this.live.session.removeEventListener('warning', this.handleWarning);
     super.disconnectedCallback();
   }
@@ -300,43 +318,84 @@ export class TutorApp extends LustrousElement {
   }
 
   private async refreshSidebar(): Promise<void> {
-    await Promise.all([this.refreshState(), this.refreshDocs()]);
+    this.toolRefreshCoalescer.cancel();
+    await Promise.all([this.refreshState(), this.refreshDocs({ reloadSelected: true })]);
   }
 
-  private async refreshState(): Promise<void> {
-    try {
-      const res = await fetch('/api/state');
-      if (res.ok) this.topicState = (await res.json()) as TopicState;
-    } catch {
-      // ignore refresh error
+  private async executeRefreshPlan(plan: SidebarRefreshPlan): Promise<void> {
+    const tasks: Promise<void>[] = [];
+    if (plan.needsState) {
+      tasks.push(this.refreshState());
+    }
+    if (plan.needsDocs) {
+      tasks.push(this.refreshDocs({ reloadSelected: plan.reloadSelectedDoc }));
+    } else if (plan.reloadSelectedDoc && this.selectedDoc) {
+      tasks.push(this.loadDoc(this.selectedDoc));
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
     }
   }
 
-  private async refreshDocs(): Promise<void> {
+  private async refreshState(): Promise<void> {
+    const { seq, controller, signal } = this.stateGuard.begin();
     try {
-      const res = await fetch('/api/docs');
-      if (!res.ok) return;
-      const docs = (await res.json()) as DocEntry[];
-      this.docs = docs;
-      const target = docs.some((d) => d.path === this.selectedDoc)
-        ? this.selectedDoc
-        : (docs[0]?.path ?? '');
-      if (target) await this.loadDoc(target);
-    } catch {
+      const res = await fetch('/api/state', { signal });
+      if (!res.ok || !this.stateGuard.isCurrent(seq, signal)) return;
+      const nextState = (await res.json()) as TopicState;
+      if (!this.stateGuard.isCurrent(seq, signal)) return;
+      this.topicState = nextState;
+    } catch (err) {
+      if (signal.aborted || isAbortError(err)) return;
       // ignore refresh error
+    } finally {
+      this.stateGuard.finish(controller);
+    }
+  }
+
+  private async refreshDocs(options?: { reloadSelected?: boolean }): Promise<void> {
+    const reloadSelected = options?.reloadSelected ?? true;
+    const { seq, controller, signal } = this.docsGuard.begin();
+    let targetToLoad = '';
+    try {
+      const res = await fetch('/api/docs', { signal });
+      if (!res.ok || !this.docsGuard.isCurrent(seq, signal)) return;
+      const docs = (await res.json()) as DocEntry[];
+      if (!this.docsGuard.isCurrent(seq, signal)) return;
+      this.docs = docs;
+      const hasSelected =
+        this.selectedDoc !== '' && docs.some((d) => d.path === this.selectedDoc);
+      const target = hasSelected ? this.selectedDoc : (docs[0]?.path ?? '');
+      if (target && (reloadSelected || !hasSelected)) {
+        targetToLoad = target;
+      }
+    } catch (err) {
+      if (signal.aborted || isAbortError(err)) return;
+      // ignore refresh error
+    } finally {
+      this.docsGuard.finish(controller);
+    }
+    if (targetToLoad && this.docsGuard.isCurrent(seq, signal)) {
+      await this.loadDoc(targetToLoad);
     }
   }
 
   private async loadDoc(docPath: string): Promise<void> {
     this.selectedDoc = docPath;
+    const { seq, controller, signal } = this.docGuard.begin();
     try {
-      const res = await fetch(`/api/doc?path=${encodeURIComponent(docPath)}`);
-      if (res.ok) {
-        const data = (await res.json()) as { content: string };
-        this.selectedDocContent = data.content;
+      const res = await fetch(`/api/doc?path=${encodeURIComponent(docPath)}`, { signal });
+      if (!res.ok || !this.docGuard.isCurrent(seq, signal)) return;
+      const data = (await res.json()) as { content: string };
+      if (!this.docGuard.isCurrent(seq, signal)) return;
+      this.selectedDocContent = data.content;
+    } catch (err) {
+      if (signal.aborted || isAbortError(err) || !this.docGuard.isCurrent(seq, signal)) {
+        return;
       }
-    } catch {
       this.selectedDocContent = `Unable to load ${docPath}`;
+    } finally {
+      this.docGuard.finish(controller);
     }
   }
 
@@ -351,7 +410,13 @@ export class TutorApp extends LustrousElement {
       onToolCall: (msg) => {
         const name = typeof msg.name === 'string' ? msg.name : '';
         if (name) this.announce(`Tool completed: ${name.replace(/_/g, ' ')}.`);
-        void this.refreshSidebar();
+        const plan = planToolSidebarRefresh(msg, {
+          docs: this.docs,
+          selectedDoc: this.selectedDoc,
+        });
+        if (hasSidebarRefreshWork(plan)) {
+          this.toolRefreshCoalescer.schedule(plan);
+        }
       },
       onDisconnected: () => {
         this.announce('Tutor session ended.');
