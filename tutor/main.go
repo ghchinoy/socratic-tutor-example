@@ -138,22 +138,34 @@ func newTutorMux(
 	if err != nil {
 		panic(fmt.Sprintf("embedded webdist: %v", err))
 	}
-	indexHTML, err := fs.ReadFile(webFS, "index.html")
+	precompressed, err := buildPrecompressedAssets(webFS)
 	if err != nil {
-		panic(fmt.Sprintf("embedded index.html: %v", err))
+		panic(fmt.Sprintf("precompress embedded webdist: %v", err))
+	}
+	indexAsset, ok := precompressed["index.html"]
+	if !ok {
+		panic("embedded index.html missing")
 	}
 	staticServer := http.FileServerFS(webFS)
 
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if rel == "" || rel == "." {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(indexHTML)
+			w.Header().Set("Cache-Control", "no-cache")
+			servePrecompressedAsset(w, r, indexAsset, true)
 			return
 		}
 		if info, err := fs.Stat(webFS, rel); err == nil && !info.IsDir() {
 			if strings.HasPrefix(rel, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			if asset, ok := precompressed[rel]; ok {
+				checkETag := rel == "index.html"
+				if checkETag {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+				servePrecompressedAsset(w, r, asset, checkETag)
+				return
 			}
 			staticServer.ServeHTTP(w, r)
 			return
@@ -161,7 +173,7 @@ func newTutorMux(
 		http.NotFound(w, r)
 	})
 
-	mux.HandleFunc("GET /api/info", origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/info", origins.WithCORS(withGzip(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"model":   model,
@@ -170,14 +182,14 @@ func newTutorMux(
 			"backend": backendLabel,
 			"dataDir": absDataDir,
 		})
-	}))
+	})))
 
-	mux.HandleFunc("GET /api/state", origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/state", origins.WithCORS(withGzip(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(store.load(topicSlug))
-	}))
+	})))
 
-	mux.HandleFunc("GET /api/docs", origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/docs", origins.WithCORS(withGzip(func(w http.ResponseWriter, _ *http.Request) {
 		docs, err := listWorkspaceDocs(topicDir)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -185,9 +197,9 @@ func newTutorMux(
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(docs)
-	}))
+	})))
 
-	mux.HandleFunc("GET /api/doc", origins.WithCORS(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/doc", origins.WithCORS(withGzip(func(w http.ResponseWriter, r *http.Request) {
 		cleanRel, err := cleanWorkspaceRelPath(r.URL.Query().Get("path"), false)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -198,12 +210,23 @@ func newTutorMux(
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
+		payload, err := json.Marshal(map[string]string{
 			"path":    filepath.ToSlash(cleanRel),
 			"content": content,
 		})
-	}))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		etag := weakETag(payload)
+		w.Header().Set("ETag", etag)
+		if ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+	})))
 
 	mux.Handle("GET /ws/live", livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
 		Connector:    connector,
