@@ -636,6 +636,7 @@ export class TutorApp extends LustrousElement {
             ${active
               ? html`
                   <lustrous-elicitation
+                    variant="multiple"
                     heading="Quick Socratic commands"
                     .items=${QUICK_COMMANDS}
                     @lustrous-select=${this.handleQuickCommand}
