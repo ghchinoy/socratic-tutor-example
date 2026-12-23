@@ -7,7 +7,7 @@ A clean, single-binary **Gemini Live (`gemini-live-1`)** starter repository desi
 Built around the **Three-Component System**:
 
 1. **Technical (`tutor/`):** Go 1.27 + [`github.com/ghchinoy/livebridge`](https://github.com/ghchinoy/livebridge) (`v0.11.0`) — 24 kHz bidirectional audio, `ProactiveAudio`, `GoodbyePrompt` end-of-session checkpointing, zero-PII `SessionStats`, `livebridge/auth.ServerGuard` (`127.0.0.1` loopback binding, `HostGuard`, one-time bootstrap cookie), and `os.OpenRoot`-confined local tools.
-2. **Environment (`web/` + `starters/`):** Embedded Lit 3 + [`@ghchinoy/lustrous-lit`](https://github.com/ghchinoy/lustrous-lit) (`v0.4.1`) UI with tree-shakeable icons, `role="log"` transcript, and clean separation between read-only repo templates (`starters/`) and your mutable personal data directory (`TUTOR_DATA_DIR`, default git-ignored `./.tutor/`).
+2. **Environment (`web/` + `starters/`):** Embedded Lit 3 + [`@ghchinoy/lustrous-lit`](https://github.com/ghchinoy/lustrous-lit) (`v0.5.0`) UI with tree-shakeable icons, `role="log"` transcript, and clean separation between read-only repo templates (`starters/`) and your mutable personal data directory (`TUTOR_DATA_DIR`, default git-ignored `./.tutor/`).
 3. **Didactic (`.agents/skills/`):** Verbatim Jane Street MIT [`socratic-tutor/SKILL.md`](https://github.com/janestreet/agent_skills/blob/master/socratic-tutor/SKILL.md) layered with a thin voice/tool `LIVE_ADAPTER.md` + a `live-tutor-bootstrap` initiation skill for Antigravity.
 
 ---
