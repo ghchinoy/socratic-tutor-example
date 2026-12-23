@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 )
 
 const (
@@ -79,15 +80,24 @@ func main() {
 		log.Fatal(err)
 	}
 
+	guard, err := auth.NewServerGuardFromEnv()
+	if err != nil {
+		log.Fatalf("initializing server guard: %v", err)
+	}
+	addr, err := guard.ResolveBindAddr(listenPort)
+	if err != nil {
+		log.Fatalf("resolving bind address: %v", err)
+	}
+
 	store := newStateStore(absDataDir)
-	mux := newTutorMux(clients, absDataDir, store, baseInstruction, model, voice, topicSlug, backendLabel)
+	handler := newTutorMux(clients, absDataDir, store, baseInstruction, model, voice, topicSlug, backendLabel, guard)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	addr := ":" + listenPort
 	slog.Info("Socratic Live Tutor (starter) listening",
-		"url", "http://localhost"+addr,
+		"addr", addr,
+		"authMode", guard.Mode(),
 		"workspace", absWorkspace,
 		"dataDir", absDataDir,
 		"backend", backendLabel,
@@ -95,8 +105,9 @@ func main() {
 		"voice", voice,
 		"topic", topicSlug,
 	)
+	guard.PrintStartupNotice(os.Stderr, "Socratic Live Tutor", addr)
 
-	srv := livebridge.NewHTTPServer(addr, mux)
+	srv := livebridge.NewHTTPServer(addr, handler)
 	srv.BaseContext = func(net.Listener) context.Context { return ctx }
 
 	go func() {
@@ -129,9 +140,14 @@ func newTutorMux(
 	absDataDir string,
 	store *stateStore,
 	baseInstruction, model, voice, topicSlug, backendLabel string,
-) *http.ServeMux {
+	guard *auth.ServerGuard,
+) http.Handler {
+	if guard == nil {
+		guard = auth.NewServerGuard(auth.ServerGuardConfig{})
+	}
 	origins := livebridge.NewOriginPolicyFromEnv()
 	mux := http.NewServeMux()
+	guard.MountAuthRoutes(mux)
 	topicDir := filepath.Join(absDataDir, topicsDirName, topicSlug)
 
 	webFS, err := embeddedWebFS()
@@ -144,7 +160,7 @@ func newTutorMux(
 	}
 	staticServer := http.FileServerFS(webFS)
 
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /", guard.ProtectHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if rel == "" || rel == "." {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -159,9 +175,9 @@ func newTutorMux(
 			return
 		}
 		http.NotFound(w, r)
-	})
+	})))
 
-	mux.HandleFunc("GET /api/info", origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("GET /api/info", guard.ProtectHTTP(origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"model":   model,
@@ -170,14 +186,14 @@ func newTutorMux(
 			"backend": backendLabel,
 			"dataDir": absDataDir,
 		})
-	}))
+	})))
 
-	mux.HandleFunc("GET /api/state", origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("GET /api/state", guard.ProtectHTTP(origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(store.load(topicSlug))
-	}))
+	})))
 
-	mux.HandleFunc("GET /api/docs", origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("GET /api/docs", guard.ProtectHTTP(origins.WithCORS(func(w http.ResponseWriter, _ *http.Request) {
 		docs, err := listWorkspaceDocs(topicDir)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -185,9 +201,9 @@ func newTutorMux(
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(docs)
-	}))
+	})))
 
-	mux.HandleFunc("GET /api/doc", origins.WithCORS(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /api/doc", guard.ProtectHTTP(origins.WithCORS(func(w http.ResponseWriter, r *http.Request) {
 		cleanRel, err := cleanWorkspaceRelPath(r.URL.Query().Get("path"), false)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -203,9 +219,9 @@ func newTutorMux(
 			"path":    filepath.ToSlash(cleanRel),
 			"content": content,
 		})
-	}))
+	})))
 
-	mux.Handle("GET /ws/live", livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
+	mux.Handle("GET /ws/live", guard.ProtectWS(livebridge.NewDynamicHandler(livebridge.DynamicHandlerConfig{
 		Connector:    connector,
 		OriginPolicy: origins,
 		ClientOverridePolicy: livebridge.ClientOverridePolicy{
@@ -253,9 +269,9 @@ func newTutorMux(
 			}
 			return livebridge.SessionHooks{Registry: reg}, nil
 		},
-	}))
+	})))
 
-	return mux
+	return guard.GuardMux(mux)
 }
 
 func detectWorkspaceRoot() string {
