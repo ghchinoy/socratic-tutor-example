@@ -6,6 +6,8 @@ tutor/.env
 tutor/.env.*
 .tutor/
 *.local
+.stitch.json
+stitch.json
 
 # Build & local caches
 bin/
