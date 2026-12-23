@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/ghchinoy/livebridge"
+	"github.com/ghchinoy/livebridge/auth"
 )
 
 func TestBootstrapAndToolConfinement(t *testing.T) {
@@ -119,12 +122,15 @@ func TestBootstrapAndToolConfinement(t *testing.T) {
 	}
 
 	// Verify HTTP /api/doc rejects disallowed paths with HTTP 400 and allows valid study docs with HTTP 200.
-	mux := newTutorMux(&mockConnector{}, dataDir, store, "# Socratic Tutor", defaultTutorModel, defaultTutorVoice, "ontologies", "gemini-api-key")
-	srv := httptest.NewServer(mux)
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{})
+	handler := newTutorMux(&mockConnector{}, dataDir, store, "# Socratic Tutor", defaultTutorModel, defaultTutorVoice, "ontologies", "gemini-api-key", guard)
+	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
+	client, _ := redeemTestBootstrap(t, srv.URL, guard.BootstrapURL(srv.URL))
+
 	for _, bad := range []string{".hidden/canary.txt", "state.json.tmp", ".env.local", ".GIT/config", ".canary.txt", "TUTOR/secret.md", "state.json"} {
-		resp, err := http.Get(srv.URL + "/api/doc?path=" + bad)
+		resp, err := client.Get(srv.URL + "/api/doc?path=" + bad)
 		if err != nil {
 			t.Fatalf("GET /api/doc?path=%s: %v", bad, err)
 		}
@@ -133,7 +139,7 @@ func TestBootstrapAndToolConfinement(t *testing.T) {
 			t.Fatalf("GET /api/doc?path=%s status = %d, want %d", bad, resp.StatusCode, http.StatusBadRequest)
 		}
 	}
-	okResp, err := http.Get(srv.URL + "/api/doc?path=concepts.md")
+	okResp, err := client.Get(srv.URL + "/api/doc?path=concepts.md")
 	if err != nil {
 		t.Fatalf("GET /api/doc?path=concepts.md: %v", err)
 	}
@@ -247,16 +253,23 @@ func TestEndSessionGoodbyeCheckpoint(t *testing.T) {
 	ch <- &genai.LiveServerMessage{SetupComplete: &genai.LiveServerSetupComplete{}}
 	sess := &mockGoodbyeSession{inbound: ch}
 
-	mux := newTutorMux(&mockConnector{sess: sess}, dataDir, store, "# Socratic Tutor", defaultTutorModel, defaultTutorVoice, "ontologies", "gemini-api-key")
-	srv := httptest.NewServer(mux)
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{})
+	handler := newTutorMux(&mockConnector{sess: sess}, dataDir, store, "# Socratic Tutor", defaultTutorModel, defaultTutorVoice, "ontologies", "gemini-api-key", guard)
+	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
+	// Redeem the one-time loopback bootstrap URL to obtain a session cookie.
+	client, cookies := redeemTestBootstrap(t, srv.URL, guard.BootstrapURL(srv.URL))
+
 	// Verify /api/info reports gemini-live-1.
-	resp, err := http.Get(srv.URL + "/api/info")
+	resp, err := client.Get(srv.URL + "/api/info")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/api/info status = %d, want 200", resp.StatusCode)
+	}
 	var info map[string]string
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		t.Fatal(err)
@@ -265,9 +278,13 @@ func TestEndSessionGoodbyeCheckpoint(t *testing.T) {
 		t.Fatalf("/api/info model = %q, want %q", info["model"], livebridge.ModelGeminiLive1)
 	}
 
-	// Connect WS and send control:terminate -> goodbye tool call persists checkpoint.
+	// Connect WS with authenticated session cookie and send control:terminate -> goodbye tool call persists checkpoint.
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	wsHeaders := http.Header{}
+	for _, c := range cookies {
+		wsHeaders.Add("Cookie", c.Name+"="+c.Value)
+	}
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -291,6 +308,214 @@ func TestEndSessionGoodbyeCheckpoint(t *testing.T) {
 	}
 	if st := store.load("ontologies"); len(st.Sessions) != 1 || st.Sessions[0].NextFocus != "SHACL shapes" {
 		t.Fatalf("persisted sessions = %+v", st.Sessions)
+	}
+}
+
+func redeemTestBootstrap(t *testing.T, baseURL, bootstrapURL string) (*http.Client, []*http.Cookie) {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	client := &http.Client{
+		Jar: jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(bootstrapURL)
+	if err != nil {
+		t.Fatalf("GET %s: %v", bootstrapURL, err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("bootstrap status = %d, want %d", resp.StatusCode, http.StatusSeeOther)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/" {
+		t.Fatalf("bootstrap Location = %q, want %q", loc, "/")
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", baseURL, err)
+	}
+	cookies := jar.Cookies(u)
+	if len(cookies) == 0 {
+		t.Fatal("expected bootstrap redemption to set a session cookie")
+	}
+	for _, c := range resp.Cookies() {
+		if !c.HttpOnly {
+			t.Errorf("cookie %q missing HttpOnly attribute", c.Name)
+		}
+		if c.SameSite != http.SameSiteStrictMode {
+			t.Errorf("cookie %q SameSite = %v, want SameSiteStrictMode", c.Name, c.SameSite)
+		}
+	}
+	return client, cookies
+}
+
+func TestServerGuardBindAddrDefaults(t *testing.T) {
+	t.Run("defaults to 127.0.0.1:<port> in loopback mode", func(t *testing.T) {
+		t.Setenv("BIND_ADDR", "")
+		t.Setenv("IAP_AUDIENCE", "")
+		t.Setenv("TICKET_HMAC_SECRET", "")
+
+		guard, err := auth.NewServerGuardFromEnv()
+		if err != nil {
+			t.Fatalf("NewServerGuardFromEnv: %v", err)
+		}
+		if !guard.IsLoopbackMode() {
+			t.Fatalf("expected loopback mode, got %q", guard.Mode())
+		}
+		addr, err := guard.ResolveBindAddr("8095")
+		if err != nil || addr != "127.0.0.1:8095" {
+			t.Fatalf("ResolveBindAddr(8095) = (%q, %v), want (127.0.0.1:8095, nil)", addr, err)
+		}
+	})
+
+	t.Run("rejects non-loopback BIND_ADDR in loopback mode", func(t *testing.T) {
+		t.Setenv("IAP_AUDIENCE", "")
+		t.Setenv("TICKET_HMAC_SECRET", "")
+
+		guard, err := auth.NewServerGuardFromEnv()
+		if err != nil {
+			t.Fatalf("NewServerGuardFromEnv: %v", err)
+		}
+		for _, nonLoopback := range []string{":8095", "0.0.0.0:8095", "[::]:8095"} {
+			t.Setenv("BIND_ADDR", nonLoopback)
+			if addr, err := guard.ResolveBindAddr("8095"); err == nil {
+				t.Fatalf("ResolveBindAddr with BIND_ADDR=%q succeeded with %q, want error", nonLoopback, addr)
+			}
+		}
+	})
+
+	t.Run("allows non-loopback BIND_ADDR when TICKET_HMAC_SECRET is set", func(t *testing.T) {
+		t.Setenv("IAP_AUDIENCE", "")
+		t.Setenv("TICKET_HMAC_SECRET", "test-hmac-secret-for-bind-addr")
+		t.Setenv("BIND_ADDR", ":8095")
+
+		guard, err := auth.NewServerGuardFromEnv()
+		if err != nil {
+			t.Fatalf("NewServerGuardFromEnv: %v", err)
+		}
+		addr, err := guard.ResolveBindAddr("8095")
+		if err != nil || addr != ":8095" {
+			t.Fatalf("ResolveBindAddr = (%q, %v), want (:8095, nil)", addr, err)
+		}
+	})
+}
+
+func TestTutorMuxAuthAndHostGuard(t *testing.T) {
+	dataDir := t.TempDir()
+	topicDir := filepath.Join(dataDir, topicsDirName, "ontologies")
+	if err := os.MkdirAll(topicDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(topicDir, "concepts.md"), []byte("# Concepts\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newStateStore(dataDir)
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{})
+	handler := newTutorMux(&mockConnector{}, dataDir, store, "# Socratic Tutor", defaultTutorModel, defaultTutorVoice, "ontologies", "gemini-api-key", guard)
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// 1. Disallowed Host header returns 421 Misdirected Request.
+	for _, p := range []string{"/", "/api/state", "/ws/live"} {
+		req, err := http.NewRequest(http.MethodGet, srv.URL+p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "evil.example"
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s with bad Host: %v", p, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusMisdirectedRequest {
+			t.Fatalf("GET %s with bad Host status = %d, want %d", p, resp.StatusCode, http.StatusMisdirectedRequest)
+		}
+	}
+
+	// 2. Unauthenticated HTTP routes fail with 401 Unauthorized.
+	for _, p := range []string{"/", "/api/info", "/api/state", "/api/docs", "/api/doc?path=concepts.md"} {
+		resp, err := http.Get(srv.URL + p)
+		if err != nil {
+			t.Fatalf("unauthenticated GET %s: %v", p, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated GET %s status = %d, want %d", p, resp.StatusCode, http.StatusUnauthorized)
+		}
+	}
+
+	// 3. Unauthenticated WebSocket upgrade fails with 401 and does not consume SessionCap.
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/live"
+	_, wsResp, wsErr := websocket.DefaultDialer.Dial(wsURL, nil)
+	if wsErr == nil {
+		t.Fatal("expected unauthenticated WebSocket dial to fail")
+	}
+	if wsResp == nil || wsResp.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if wsResp != nil {
+			status = wsResp.StatusCode
+		}
+		t.Fatalf("unauthenticated WS status = %d, want %d (err=%v)", status, http.StatusUnauthorized, wsErr)
+	}
+	if guard.SessionCap().Active() != 0 {
+		t.Fatalf("SessionCap().Active() = %d after rejected WS, want 0", guard.SessionCap().Active())
+	}
+
+	// 4. Redeem one-time bootstrap URL and verify replay fails with 401.
+	bootstrapURL := guard.BootstrapURL(srv.URL)
+	client, _ := redeemTestBootstrap(t, srv.URL, bootstrapURL)
+
+	replayResp, err := http.Get(bootstrapURL)
+	if err != nil {
+		t.Fatalf("replay GET %s: %v", bootstrapURL, err)
+	}
+	_ = replayResp.Body.Close()
+	if replayResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("bootstrap replay status = %d, want %d", replayResp.StatusCode, http.StatusUnauthorized)
+	}
+
+	// 5. Authenticated requests succeed with 200 OK.
+	for _, p := range []string{"/", "/api/info", "/api/state", "/api/docs", "/api/doc?path=concepts.md"} {
+		resp, err := client.Get(srv.URL + p)
+		if err != nil {
+			t.Fatalf("authenticated GET %s: %v", p, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("authenticated GET %s status = %d, want %d", p, resp.StatusCode, http.StatusOK)
+		}
+	}
+}
+
+func TestTutorMuxBootstrapViaAPIPath(t *testing.T) {
+	dataDir := t.TempDir()
+	topicDir := filepath.Join(dataDir, topicsDirName, "ontologies")
+	if err := os.MkdirAll(topicDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newStateStore(dataDir)
+	guard := auth.NewServerGuard(auth.ServerGuardConfig{})
+	handler := newTutorMux(&mockConnector{}, dataDir, store, "# Socratic Tutor", defaultTutorModel, defaultTutorVoice, "ontologies", "gemini-api-key", guard)
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// Redeem via /api/bootstrap (the Vite dev proxy path).
+	apiBootstrapURL := srv.URL + guard.BootstrapPath() + "?" + auth.DefaultBootstrapQueryParam + "=" + guard.Bootstrap().BootstrapToken()
+	client, _ := redeemTestBootstrap(t, srv.URL, apiBootstrapURL)
+
+	resp, err := client.Get(srv.URL + "/api/state")
+	if err != nil {
+		t.Fatalf("GET /api/state after /api/bootstrap: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/state status = %d, want %d", resp.StatusCode, http.StatusOK)
 	}
 }
 
