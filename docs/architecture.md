@@ -42,6 +42,10 @@ Every change to this repository should preserve a clear educational signal: a de
 - **Decision:** Merged [PR #1](https://github.com/ghchinoy/socratic-tutor-example/pull/1) (split `cacheMu`/`writeMu` locks + `os.CreateTemp` rollback in `stateStore`) and [PR #3](https://github.com/ghchinoy/socratic-tutor-example/pull/3) (tool-scoped sidebar refresh planner, 30 ms burst coalescing, and `AbortController` + sequence guards in `web/src/sidebar-refresh.ts`).
 - **Rationale:** Both eliminate real runtime races and wasted network churn with clean, focused code, zero new dependencies, and strong unit/race tests.
 
+### ADR-005: Default to loopback binding with `livebridge/auth.ServerGuard` & uniform workspace confinement (PR #4, PR #5, PR #6)
+- **Decision:** Merged [PR #4](https://github.com/ghchinoy/socratic-tutor-example/pull/4) (uniform dot-segment, case-insensitive blocked-dir, and extension checks across reads, writes, and listing), [PR #5](https://github.com/ghchinoy/socratic-tutor-example/pull/5) (explicit `variant="multiple"` on `<lustrous-elicitation>` quick commands, paired with `@ghchinoy/lustrous-lit v0.4.1`), and [PR #6](https://github.com/ghchinoy/socratic-tutor-example/pull/6) (`livebridge/auth.ServerGuard` binding `127.0.0.1:<PORT>` by default with `HostGuard`, `SessionCap`, and one-time `?bootstrap=<token>` session cookie auth).
+- **Rationale:** Protects local study workspaces and API quota from LAN peers and DNS rebinding with minimal Go code (~34 net LOC), while providing a built-in upgrade path to `IAP_AUDIENCE` / `TICKET_HMAC_SECRET` for hosted Cloud Run deployments.
+
 ---
 
 ## Future-Facing Extension Notes

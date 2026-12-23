@@ -6,8 +6,8 @@ A clean, single-binary **Gemini Live (`gemini-live-1`)** starter repository desi
 
 Built around the **Three-Component System**:
 
-1. **Technical (`tutor/`):** Go 1.27 + [`github.com/ghchinoy/livebridge`](https://github.com/ghchinoy/livebridge) (`v0.11.0`) — 24 kHz bidirectional audio, `ProactiveAudio`, `GoodbyePrompt` end-of-session checkpointing, zero-PII `SessionStats`, and `os.OpenRoot`-confined local tools.
-2. **Environment (`web/` + `starters/`):** Embedded Lit 3 + [`@ghchinoy/lustrous-lit`](https://github.com/ghchinoy/lustrous-lit) (`v0.4.0`) UI with tree-shakeable icons, `role="log"` transcript, and clean separation between read-only repo templates (`starters/`) and your mutable personal data directory (`TUTOR_DATA_DIR`, default git-ignored `./.tutor/`).
+1. **Technical (`tutor/`):** Go 1.27 + [`github.com/ghchinoy/livebridge`](https://github.com/ghchinoy/livebridge) (`v0.11.0`) — 24 kHz bidirectional audio, `ProactiveAudio`, `GoodbyePrompt` end-of-session checkpointing, zero-PII `SessionStats`, `livebridge/auth.ServerGuard` (`127.0.0.1` loopback binding, `HostGuard`, one-time bootstrap cookie), and `os.OpenRoot`-confined local tools.
+2. **Environment (`web/` + `starters/`):** Embedded Lit 3 + [`@ghchinoy/lustrous-lit`](https://github.com/ghchinoy/lustrous-lit) (`v0.4.1`) UI with tree-shakeable icons, `role="log"` transcript, and clean separation between read-only repo templates (`starters/`) and your mutable personal data directory (`TUTOR_DATA_DIR`, default git-ignored `./.tutor/`).
 3. **Didactic (`.agents/skills/`):** Verbatim Jane Street MIT [`socratic-tutor/SKILL.md`](https://github.com/janestreet/agent_skills/blob/master/socratic-tutor/SKILL.md) layered with a thin voice/tool `LIVE_ADAPTER.md` + a `live-tutor-bootstrap` initiation skill for Antigravity.
 
 ---
@@ -25,8 +25,11 @@ cp .env.example .env
 
 cd web && npm install && cd ..
 make run
-# Open http://localhost:8095
+# Open the one-time loopback bootstrap URL printed in your terminal:
+# http://127.0.0.1:8095/?bootstrap=<token>
 ```
+
+> **Local security by default (`livebridge/auth.ServerGuard`):** The server binds to `127.0.0.1:<PORT>`, enforces `Host` header validation (`HostGuard`), and prints a one-time bootstrap URL on startup that sets an `HttpOnly` `SameSite=Strict` session cookie. Bare `http://localhost:8095` returns `401` until you open that startup link once per server run. For hosted deployments (Cloud Run / IAP / HMAC), see `.env.example` and [docs/architecture.md](docs/architecture.md).
 
 Or run with your own isolated data directory:
 
